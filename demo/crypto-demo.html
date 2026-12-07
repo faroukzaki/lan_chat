@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAN Chat: E2E encryption demo</title>
+<script type="importmap">
+{ "imports": {
+  "@noble/ciphers/": "https://esm.sh/@noble/ciphers@1.3.0/",
+  "@noble/curves/":  "https://esm.sh/@noble/curves@1.9.0/",
+  "@noble/hashes/":  "https://esm.sh/@noble/hashes@1.8.0/"
+} }
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; background: #f5f6f8; color: #1f2328; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #59636e; margin: 0 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: #fff; border: 1px solid #d8dee4; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; min-height: 300px; }
+  .card h2 { font-size: 15px; margin: 0 0 2px; }
+  .fp { font: 11px ui-monospace, monospace; color: #59636e; margin-bottom: 8px; }
+  .log { flex: 1; overflow-y: auto; max-height: 260px; margin-bottom: 8px; }
+  .bubble { background: #e7f3ee; border-radius: 8px; padding: 6px 8px; margin: 4px 0; word-break: break-word; }
+  .bubble.me { background: #dbe9ff; margin-left: 24px; }
+  .bubble small { display: block; color: #59636e; font-size: 11px; }
+  .bubble.err { background: #fde7e7; }
+  .row { display: flex; gap: 6px; }
+  select, input, button { font: inherit; padding: 6px 8px; border: 1px solid #c4ccd4; border-radius: 6px; }
+  input { flex: 1; min-width: 0; }
+  button { background: #1f6feb; color: #fff; border-color: #1f6feb; cursor: pointer; }
+  button.ghost { background: #fff; color: #1f2328; border-color: #c4ccd4; }
+  .server { margin-top: 12px; }
+  .server pre { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; margin: 4px 0; padding: 6px; background: #f6f8fa; border-radius: 6px; }
+  .server .actions { margin-bottom: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<h1>End-to-end encryption demo</h1>
+<p class="sub">Three fake phones in one page. Nothing is sent over the network: the "server" box shows exactly the JSON Zaki's server would see.</p>
+
+<div class="grid" id="phones"></div>
+
+<div class="card server">
+  <h2>What the server sees</h2>
+  <div class="actions">
+    <button class="ghost" id="tamper">Server changes the last message</button>
+    <button class="ghost" id="clear">Clear</button>
+  </div>
+  <div id="wire" class="log" style="max-height:320px"></div>
+</div>
+
+<script type="module">
+import { E2ESession, memoryStorage } from '../client/src/crypto/e2e.js';
+import { encryptForGroup, createGroupMessage } from '../client/src/crypto/group.js';
+
+const names = ['ali', 'zaki', 'anas'];
+const GROUP = { group: 'g1', name: 'Team', members: names };
+const sessions = {};
+const wire = document.getElementById('wire');
+let lastDelivered = null;
+
+// 1. Each phone makes (or loads) its key pair.
+for (const n of names) sessions[n] = new E2ESession(n, memoryStorage());
+
+function showOnServer(obj) {
+  const pre = document.createElement('pre');
+  pre.textContent = JSON.stringify(obj);
+  wire.prepend(pre);
+}
+
+// 2. Key exchange: every phone sends {type:"key"} through the "server".
+for (const n of names) {
+  const keyMsg = sessions[n].keyMessage();
+  showOnServer(keyMsg);
+  for (const m of names) sessions[m].handleKeyMessage(keyMsg);
+}
+showOnServer(createGroupMessage('ali', GROUP.group, GROUP.name, ['zaki', 'anas']));
+
+// Build the three phone cards.
+const phones = document.getElementById('phones');
+const logs = {};
+for (const n of names) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = `
+    <h2>${n}'s phone</h2>
+    <div class="fp">my fingerprint: ${sessions[n].fingerprint()}</div>
+    <div class="log"></div>
+    <div class="row">
+      <select>${names.filter((m) => m !== n).map((m) => `<option value="${m}">${m}</option>`).join('')}
+        <option value="g1">group: Team</option></select>
+      <input placeholder="message" value="hi from ${n}">
+      <button>Send</button>
+    </div>`;
+  logs[n] = card.querySelector('.log');
+  const [select, input, button] = card.querySelectorAll('select, input, button');
+  const send = () => {
+    if (!input.value.trim()) return;
+    sendFrom(n, select.value, input.value.trim());
+    input.value = '';
+  };
+  button.onclick = send;
+  input.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+  phones.appendChild(card);
+}
+
+function bubble(owner, text, meta, cls = '') {
+  const div = document.createElement('div');
+  div.className = 'bubble ' + cls;
+  div.textContent = text;
+  const small = document.createElement('small');
+  small.textContent = meta;
+  div.appendChild(small);
+  logs[owner].appendChild(div);
+  logs[owner].scrollTop = logs[owner].scrollHeight;
+}
+
+let counter = 0;
+function sendFrom(from, target, text) {
+  const id = `${from}-${Date.now()}${counter++}`;
+  let copies;
+  if (target === 'g1') {
+    copies = encryptForGroup(sessions[from], { id, group: 'g1', text }, GROUP.members).copies;
+    bubble(from, text, `to group Team (${copies.length} locked copies)`, 'me');
+  } else {
+    copies = [sessions[from].encryptMessage({ type: 'message', id, from, to: target, text })];
+    bubble(from, text, `to ${target}`, 'me');
+  }
+  for (const c of copies) { showOnServer(c); deliver(c); }
+}
+
+// 3. The "server" delivers each copy to its "to"; the receiver decrypts.
+function deliver(wireMsg) {
+  lastDelivered = wireMsg;
+  try {
+    const m = sessions[wireMsg.to].decryptMessage(wireMsg);
+    bubble(wireMsg.to, m.text, m.group ? `from ${m.from} in Team` : `from ${m.from}`);
+  } catch (e) {
+    bubble(wireMsg.to, '⚠ rejected: message was changed or not for me', e.message, 'err');
+  }
+}
+
+document.getElementById('tamper').onclick = () => {
+  if (!lastDelivered) return;
+  // A dishonest server flips one character of the ciphertext and re-sends it.
+  const t = lastDelivered.text;
+  const flipped = { ...lastDelivered, text: (t[0] === 'A' ? 'B' : 'A') + t.slice(1) };
+  showOnServer({ note: 'TAMPERED', ...flipped });
+  deliver(flipped);
+};
+document.getElementById('clear').onclick = () => { wire.innerHTML = ''; };
+</script>
+</body>
+</html>

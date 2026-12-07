@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E2E crypto tests</title>
+<!-- Outside the React app there is no npm bundler, so load noble from a CDN.
+     Inside the React app, `npm install @noble/ciphers @noble/curves @noble/hashes` replaces this. -->
+<script type="importmap">
+{ "imports": {
+  "@noble/ciphers/": "https://esm.sh/@noble/ciphers@1.3.0/",
+  "@noble/curves/":  "https://esm.sh/@noble/curves@1.9.0/",
+  "@noble/hashes/":  "https://esm.sh/@noble/hashes@1.8.0/"
+} }
+</script>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .pass { color: #137333; } .fail { color: #c5221f; font-weight: 600; }
+  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>E2E crypto tests</h1>
+<ul id="results"></ul>
+<h2>Encrypted vs plain (for the report)</h2>
+<pre id="bench">running…</pre>
+
+<script type="module">
+import { E2ESession, memoryStorage, fromBase64 } from '../client/src/crypto/e2e.js';
+import { encryptForGroup } from '../client/src/crypto/group.js';
+
+const results = document.getElementById('results');
+let failures = 0;
+function test(name, fn) {
+  const li = document.createElement('li');
+  try { fn(); li.className = 'pass'; li.textContent = 'PASS: ' + name; }
+  catch (e) { failures++; li.className = 'fail'; li.textContent = 'FAIL: ' + name + ' → ' + e.message; }
+  results.appendChild(li);
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+function assertThrows(fn, msg) {
+  try { fn(); } catch { return; }
+  throw new Error(msg || 'expected an error');
+}
+
+// Each test makes fresh users with their own in-memory storage.
+function pair() {
+  const ali = new E2ESession('ali', memoryStorage());
+  const zaki = new E2ESession('zaki', memoryStorage());
+  ali.handleKeyMessage(zaki.keyMessage());
+  zaki.handleKeyMessage(ali.keyMessage());
+  return { ali, zaki };
+}
+const msg = (from, to, text, id = from + '-' + Date.now()) => ({ type: 'message', id, from, to, text });
+
+test('two phones derive the same key: Ali encrypts, Zaki decrypts', () => {
+  const { ali, zaki } = pair();
+  const sent = ali.encryptMessage(msg('ali', 'zaki', 'hi'));
+  assert(zaki.decryptMessage(sent).text === 'hi');
+});
+
+test('the server only sees scrambled text (no plaintext in the JSON)', () => {
+  const { ali } = pair();
+  const secret = 'meet at the library at 5';
+  const wire = JSON.stringify(ali.encryptMessage(msg('ali', 'zaki', secret)));
+  assert(!wire.includes(secret) && !wire.includes('library'));
+});
+
+test('agreed JSON names are kept (type, id, from, to, text) + iv', () => {
+  const { ali } = pair();
+  const m = ali.encryptMessage(msg('ali', 'zaki', 'x', 'ali-123'));
+  for (const k of ['type', 'id', 'from', 'to', 'text', 'iv']) assert(k in m, 'missing ' + k);
+  assert(m.id === 'ali-123' && m.from === 'ali' && m.to === 'zaki');
+});
+
+test('a changed ciphertext is rejected (GCM tag)', () => {
+  const { ali, zaki } = pair();
+  const sent = ali.encryptMessage(msg('ali', 'zaki', 'pay 10'));
+  const bytes = fromBase64(sent.text); bytes[0] ^= 1;
+  assertThrows(() => zaki.decryptMessage({ ...sent, text: btoa(String.fromCharCode(...bytes)) }));
+});
+
+test('changing the "from" field is rejected (associated data)', () => {
+  const { ali } = pair();
+  const anas = new E2ESession('anas', memoryStorage());
+  const zaki = new E2ESession('zaki', memoryStorage());
+  ali.handleKeyMessage(zaki.keyMessage()); zaki.handleKeyMessage(ali.keyMessage());
+  zaki.handleKeyMessage(anas.keyMessage());
+  const sent = ali.encryptMessage(msg('ali', 'zaki', 'hi'));
+  assertThrows(() => zaki.decryptMessage({ ...sent, from: 'anas' }));
+});
+
+test('a third person cannot read a message not meant for them', () => {
+  const { ali } = pair();
+  const anas = new E2ESession('anas', memoryStorage());
+  anas.handleKeyMessage(ali.keyMessage());
+  const sent = ali.encryptMessage(msg('ali', 'zaki', 'secret'));
+  assertThrows(() => anas.decryptMessage(sent));
+  assertThrows(() => anas.decryptMessage({ ...sent, to: 'anas' }));
+});
+
+test('every message gets a fresh IV (1000 messages, no repeats)', () => {
+  const { ali } = pair();
+  const ivs = new Set();
+  for (let i = 0; i < 1000; i++) ivs.add(ali.encryptMessage(msg('ali', 'zaki', 'x', 'ali-' + i)).iv);
+  assert(ivs.size === 1000);
+});
+
+test('Arabic and emoji survive the round trip', () => {
+  const { ali, zaki } = pair();
+  const text = 'إزيك يا زكي 👋';
+  assert(zaki.decryptMessage(ali.encryptMessage(msg('ali', 'zaki', text))).text === text);
+});
+
+test("rubric encapsulation message: quotes, braces, pipe, backslash, literal \\n \\t, new lines, Arabic", () => {
+  const { ali, zaki } = pair();
+  // Literal backslash-n and backslash-t as typed characters, plus real new lines.
+  const text = 'مرحبا "quoted" {braces} [x] a|b back\\slash \\n \\t\nline 2\n\tline 3 \'single\' <\/b>';
+  const wire = JSON.stringify(ali.encryptMessage(msg('ali', 'zaki', text)));
+  const received = zaki.decryptMessage(JSON.parse(wire)); // through JSON, like the real network
+  assert(received.text === text, 'text changed on the way: ' + JSON.stringify(received.text));
+});
+
+test('after a refresh the phone keeps its keys and can read waiting messages', () => {
+  const aliStore = memoryStorage(), zakiStore = memoryStorage();
+  const ali = new E2ESession('ali', aliStore);
+  let zaki = new E2ESession('zaki', zakiStore);
+  ali.handleKeyMessage(zaki.keyMessage()); zaki.handleKeyMessage(ali.keyMessage());
+  const before = zaki.fingerprint();
+  const waiting = ali.encryptMessage(msg('ali', 'zaki', 'sent while you were offline'));
+  zaki = new E2ESession('zaki', zakiStore); // "refresh": new object, same storage
+  assert(zaki.fingerprint() === before, 'key changed after refresh');
+  assert(zaki.decryptMessage(waiting).text === 'sent while you were offline');
+});
+
+test('a different key for a known person is flagged as changed', () => {
+  const { ali } = pair();
+  const fakeZaki = new E2ESession('zaki', memoryStorage()); // new key, same name
+  const r = ali.handleKeyMessage(fakeZaki.keyMessage());
+  assert(r.changed === true);
+  assert(ali.handleKeyMessage(fakeZaki.keyMessage()).changed === false, 'same key again is not a change');
+});
+
+test('fingerprints match on both phones', () => {
+  const { ali, zaki } = pair();
+  assert(ali.fingerprint('zaki') === zaki.fingerprint());
+  assert(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/.test(zaki.fingerprint()));
+});
+
+test('group: one copy per member, each readable only by its member', () => {
+  const store = () => memoryStorage();
+  const users = Object.fromEntries(['ali', 'zaki', 'anas', 'mohamed'].map((n) => [n, new E2ESession(n, store())]));
+  for (const a of Object.values(users)) for (const b of Object.values(users)) a.handleKeyMessage(b.keyMessage());
+  const { copies, missingKeys } = encryptForGroup(users.ali, { id: 'ali-1', group: 'g1', text: 'hello team' },
+    ['ali', 'zaki', 'anas', 'mohamed']);
+  assert(copies.length === 3 && missingKeys.length === 0);
+  assert(new Set(copies.map((c) => c.id)).size === 3, 'copies must have different ids');
+  for (const c of copies) {
+    assert(c.id === 'ali-1-' + c.to && c.group === 'g1');
+    assert(users[c.to].decryptMessage(c).text === 'hello team');
+    const other = c.to === 'zaki' ? users.anas : users.zaki;
+    assertThrows(() => other.decryptMessage({ ...c, to: other.username }));
+  }
+});
+
+test('group: changing the group id is rejected', () => {
+  const { ali, zaki } = pair();
+  const { copies } = encryptForGroup(ali, { id: 'ali-1', group: 'g1', text: 'x' }, ['ali', 'zaki']);
+  assertThrows(() => zaki.decryptMessage({ ...copies[0], group: 'g2' }));
+});
+
+test('group: members without a key are reported, not skipped silently', () => {
+  const { ali } = pair();
+  const { copies, missingKeys } = encryptForGroup(ali, { id: 'ali-1', group: 'g1', text: 'x' }, ['ali', 'zaki', 'anas']);
+  assert(copies.length === 1 && missingKeys[0] === 'anas');
+});
+
+document.title = failures ? `FAIL (${failures})` : 'ALL PASS';
+const summary = document.createElement('p');
+summary.className = failures ? 'fail' : 'pass';
+summary.textContent = failures ? `${failures} test(s) failed` : 'All tests passed';
+results.after(summary);
+
+// ---- Benchmark: encrypted vs plain -------------------------------------
+setTimeout(() => {
+  const { ali, zaki } = pair();
+  const N = 2000, text = 'hello, this is a normal length chat message 123';
+  const plain = msg('ali', 'zaki', text, 'ali-1796646240000');
+  let t = performance.now(), enc;
+  for (let i = 0; i < N; i++) enc = ali.encryptMessage(plain);
+  const encMs = (performance.now() - t) / N;
+  t = performance.now();
+  for (let i = 0; i < N; i++) zaki.decryptMessage(enc);
+  const decMs = (performance.now() - t) / N;
+  const plainSize = JSON.stringify(plain).length, encSize = JSON.stringify(enc).length;
+  document.getElementById('bench').textContent =
+    `message text: ${text.length} chars, ${N} runs on this device\n` +
+    `encrypt: ${(encMs * 1000).toFixed(1)} µs/message\n` +
+    `decrypt: ${(decMs * 1000).toFixed(1)} µs/message\n` +
+    `JSON size: plain ${plainSize} B → encrypted ${encSize} B (+${encSize - plainSize} B, ` +
+    `+${Math.round((encSize / plainSize - 1) * 100)}%)\n` +
+    `(run this on a phone too; phones are slower than the laptop)`;
+}, 50);
+</script>
+</body>
+</html>
