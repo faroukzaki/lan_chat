@@ -1,0 +1,9 @@
+# Files made automatically when the server is built
+target/
+bin/
+*.class
+
+# Files VS Code and Eclipse make for themselves
+.classpath
+.project
+.settings/

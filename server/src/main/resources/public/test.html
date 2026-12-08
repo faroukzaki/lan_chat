@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<!-- A small chat for testing the server. The real chat page is Anas's, in /client. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server test</title>
+  <style>
+    body { font: 17px/1.4 sans-serif; max-width: 520px; margin: 20px auto; padding: 0 16px; color: #1d2733; }
+    input, textarea, button { font: inherit; padding: 10px; box-sizing: border-box; }
+    input, textarea { width: 100%; margin-bottom: 8px; }
+    #status { font-weight: bold; }
+    #log { border-top: 1px solid #cfd6dc; margin-top: 16px; }
+    #log div { padding: 8px 0; border-bottom: 1px solid #e6eaed; white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Server test</h1>
+
+  <div id="joinBox">
+    <input id="name" placeholder="Your name" aria-label="Your name" autocapitalize="none">
+    <button id="join">Join</button>
+  </div>
+
+  <p id="status">Not connected</p>
+  <p id="users"></p>
+
+  <div id="chatBox" hidden>
+    <input id="to" placeholder="Send to (name)" aria-label="Send to" autocapitalize="none">
+    <textarea id="text" rows="2" placeholder="Message" aria-label="Message"></textarea>
+    <button id="send">Send</button>
+    <div id="log"></div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let myName = '';
+    let socket = null;
+    let retryTimer = null;
+    let lastTime = 0;
+    const notAcked = new Map();   // id -> message the server hasn't confirmed yet
+    const ticks = new Map();      // id -> the "sent / delivered" label on the screen
+    const seen = new Set();       // ids we already showed
+
+    function connect() {
+      clearTimeout(retryTimer);
+      const mySocket = new WebSocket('ws://' + location.host + '/chat');
+      socket = mySocket;
+
+      mySocket.onopen = () => {
+        if (socket !== mySocket) return;
+        $('status').textContent = 'Connected as ' + myName;
+        mySocket.send(JSON.stringify({ type: 'join', from: myName }));
+        resend();
+      };
+      mySocket.onmessage = event => {
+        if (socket === mySocket) receive(JSON.parse(event.data));
+      };
+      mySocket.onclose = event => {
+        if (socket !== mySocket) return;   // an old connection, we already have a new one
+        socket = null;
+        if (event.code === 4001) {
+          $('status').textContent = 'This name joined from another phone or tab';
+          return;                          // don't reconnect, or the two would keep kicking each other
+        }
+        $('status').textContent = 'Disconnected, trying again...';
+        retryTimer = setTimeout(connect, 1000);
+      };
+    }
+
+    function receive(message) {
+      if (message.type === 'users') {
+        $('users').textContent = 'Online: ' + message.users.join(', ');
+      } else if (message.type === 'ack') {
+        notAcked.delete(message.id);
+        if (ticks.has(message.id)) {
+          ticks.get(message.id).textContent = message.from === 'server' ? '  (sent)' : '  (delivered)';
+        }
+      } else if (message.type === 'message') {
+        // Always say "I got it", but only show it once
+        if (!seen.has(message.id)) {
+          seen.add(message.id);
+          show(message.from + ': ' + message.text);
+        }
+        sendNow({ type: 'ack', id: message.id, from: myName, to: message.from });
+      }
+    }
+
+    function sendNow(message) {
+      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    }
+
+    function resend() {
+      for (const message of notAcked.values()) sendNow(message);
+    }
+    setInterval(resend, 3000);
+
+    function show(text) {
+      const line = document.createElement('div');
+      line.textContent = text;
+      const tick = document.createElement('small');
+      line.append(tick);
+      $('log').prepend(line);
+      return tick;
+    }
+
+    $('join').onclick = () => {
+      myName = $('name').value.trim();
+      if (!myName) return;
+      $('joinBox').hidden = true;
+      $('chatBox').hidden = false;
+      connect();
+    };
+
+    $('send').onclick = () => {
+      const to = $('to').value.trim();
+      const text = $('text').value;
+      if (!to || !text) return;
+      // Name + time. The max() makes sure two quick messages never get the same id.
+      lastTime = Math.max(Date.now(), lastTime + 1);
+      const message = { type: 'message', id: myName + '-' + lastTime, from: myName, to, text };
+      notAcked.set(message.id, message);
+      const tick = show('me to ' + to + ': ' + text);
+      tick.textContent = '  (waiting)';
+      ticks.set(message.id, tick);
+      sendNow(message);
+      $('text').value = '';
+    };
+
+    // Airplane mode: drop the dead connection, then connect as soon as the network is back
+    window.addEventListener('offline', () => {
+      if (!myName) return;
+      const old = socket;
+      socket = null;
+      if (old) old.close();
+      $('status').textContent = 'No network';
+    });
+    window.addEventListener('online', () => {
+      if (myName && !socket) connect();
+    });
+  </script>
+</body>
+</html>
