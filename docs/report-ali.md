@@ -59,6 +59,8 @@
 | plain | 20 | **TODO** | | | | | ~139 |
 | encrypted | 20 | **TODO** | | | | | ~201 |
 
+Baseline, same tool but both ends in two tabs on the laptop (no Wi-Fi): plain 2.3 ms avg (median 2.4), encrypted 2.9 ms avg (median 2.7), 0 lost out of 20 each.
+
 **Cost of encryption alone** (laptop browser, no network):
 - **Time:** about 0.04 ms to encrypt and 0.03 ms to decrypt one message.
 - **Size:** +62 bytes per 50-character message (139 → 201 bytes, +45%). This comes from base64, the 16-byte GCM tag and the 12-byte IV.
