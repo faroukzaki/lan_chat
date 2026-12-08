@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAN Chat: encrypted vs plain measurement</title>
+<!--
+  measure.html: performance test for the report (owner: Ali).
+
+  Compares ENCRYPTED and PLAIN messages over the real server, on real phones.
+  Phone B opens this page as "Receiver". Phone A opens it as "Sender" and runs the test.
+  For every message, A measures the ROUND TRIP:
+     A encrypts -> server -> B decrypts -> B acks -> server -> A gets the ack
+  Phones' clocks are not in sync, so we measure the round trip on one clock (A's)
+  instead of a one-way time.
+
+  How to open it on the phones (laptop runs the chat server on port 8080):
+     in the repo folder on the laptop:  py -m http.server 8000
+     on each phone:  http://<laptop IP>:8000/demo/measure.html
+  Phones need internet once to load the noble library (like demo/tests.html).
+-->
+<script type="importmap">
+{ "imports": {
+  "@noble/ciphers/": "https://esm.sh/@noble/ciphers@1.3.0/",
+  "@noble/curves/":  "https://esm.sh/@noble/curves@1.9.0/",
+  "@noble/hashes/":  "https://esm.sh/@noble/hashes@1.8.0/"
+} }
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 720px; color: #1f2328; }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  .sub { color: #59636e; margin: 0 0 14px; }
+  fieldset { border: 1px solid #d8dee4; border-radius: 10px; margin: 0 0 12px; padding: 10px 12px; }
+  label { display: block; margin: 6px 0; }
+  input, select, button { font: inherit; padding: 7px 9px; border: 1px solid #c4ccd4; border-radius: 6px; }
+  input[type=text], input[type=number] { width: 100%; }
+  button { background: #1f6feb; color: #fff; border-color: #1f6feb; cursor: pointer; margin: 4px 4px 4px 0; }
+  button:disabled { opacity: .5; }
+  button.ghost { background: #fff; color: #1f2328; border-color: #c4ccd4; }
+  #status { font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  th, td { border: 1px solid #d8dee4; padding: 5px 7px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  pre { background: #f6f8fa; padding: 8px; border-radius: 6px; white-space: pre-wrap; font-size: 12px; max-height: 200px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Encrypted vs plain: measurement</h1>
+<p class="sub">Open this on two phones. One is the receiver, the other runs the test.</p>
+
+<fieldset>
+  <label>Server <input type="text" id="url"></label>
+  <label>This phone is
+    <select id="role">
+      <option value="receiver">Receiver (phone B): just leave it open</option>
+      <option value="sender">Sender (phone A): runs the test</option>
+    </select>
+  </label>
+  <label>My name <input type="text" id="me" value="bench-b"></label>
+  <label id="peerRow" hidden>Receiver's name <input type="text" id="peer" value="bench-b"></label>
+  <button id="connect">Connect</button>
+  <span id="status">not connected</span>
+</fieldset>
+
+<fieldset id="testBox" hidden>
+  <label>Messages per run <input type="number" id="count" value="20" min="10" max="500"></label>
+  <label>Message length (characters) <input type="number" id="size" value="50" min="1" max="5000"></label>
+  <button id="runPlain">Run plain</button>
+  <button id="runEnc">Run encrypted</button>
+  <button id="runGroup" class="ghost">Group cost (no network)</button>
+  <button id="copy" class="ghost">Copy results</button>
+  <p id="progress"></p>
+</fieldset>
+
+<table id="results" hidden>
+  <thead><tr><th>Run</th><th>n</th><th>avg ms</th><th>median</th><th>min</th><th>max</th><th>lost</th><th>bytes/msg</th></tr></thead>
+  <tbody></tbody>
+</table>
+<table id="groupResults" hidden>
+  <thead><tr><th>Group size</th><th>copies</th><th>encrypt all (ms)</th><th>bytes sent</th></tr></thead>
+  <tbody></tbody>
+</table>
+<pre id="log"></pre>
+
+<script type="module">
+import { E2ESession } from '../client/src/crypto/e2e.js';
+import { encryptForGroup } from '../client/src/crypto/group.js';
+
+const $ = (id) => document.getElementById(id);
+const log = (line) => { $('log').textContent = line + '\n' + $('log').textContent; };
+
+$('url').value = `ws://${location.hostname || 'localhost'}:8080/chat`;
+$('role').onchange = () => {
+  const sender = $('role').value === 'sender';
+  $('peerRow').hidden = !sender;
+  $('me').value = sender ? 'bench-a' : 'bench-b';
+};
+
+let socket, session, me;
+const waitingAcks = new Map(); // message id -> resolve function
+const summary = [];            // rows for "Copy results"
+
+$('connect').onclick = () => {
+  me = $('me').value.trim();
+  session = new E2ESession(me);
+  socket = new WebSocket($('url').value.trim());
+  $('status').textContent = 'connecting…';
+
+  socket.onopen = () => {
+    // Same order as the chat page: join, then our public key.
+    socket.send(JSON.stringify({ type: 'join', from: me }));
+    socket.send(JSON.stringify(session.keyMessage()));
+    $('status').textContent = `connected as ${me}`;
+    if ($('role').value === 'sender') $('testBox').hidden = false;
+    log('connected; my fingerprint ' + session.fingerprint());
+  };
+  socket.onclose = () => { $('status').textContent = 'disconnected'; };
+  socket.onmessage = (event) => onMessage(JSON.parse(event.data));
+};
+
+let received = 0;
+function onMessage(m) {
+  if (m.type === 'key') {
+    session.handleKeyMessage(m);
+    log('got key from ' + m.from);
+  } else if (m.type === 'message') {
+    // Receiver: unlock it (so decryption time is inside the round trip), then ack.
+    try { session.decryptMessage(m); } catch (e) { log('could not decrypt ' + m.id + ': ' + e.message); }
+    socket.send(JSON.stringify({ type: 'ack', id: m.id, from: me, to: m.from }));
+    $('status').textContent = `connected as ${me}: received ${++received}`;
+  } else if (m.type === 'ack' && m.from !== 'server') {
+    // Only the receiver's ack counts: it means the message reached the other phone.
+    waitingAcks.get(m.id)?.();
+    waitingAcks.delete(m.id);
+  }
+}
+
+function waitForAck(id, timeoutMs) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { waitingAcks.delete(id); resolve(false); }, timeoutMs);
+    waitingAcks.set(id, () => { clearTimeout(timer); resolve(true); });
+  });
+}
+
+let lastId = 0;
+const newId = () => `${me}-${(lastId = Math.max(Date.now(), lastId + 1))}`;
+
+async function run(encrypted) {
+  const peer = $('peer').value.trim();
+  const n = Number($('count').value), size = Number($('size').value);
+  if (encrypted && !session.hasKeyFor(peer)) { alert(`No key from ${peer} yet. Is the receiver connected?`); return; }
+  setButtons(false);
+
+  const times = [];
+  let lost = 0, bytes = 0;
+  for (let i = 1; i <= n; i++) {
+    // Numbered text padded to the chosen length, e.g. "7 xxxxxxxx…"
+    const text = (i + ' ').padEnd(size, 'x');
+    const t0 = performance.now();
+    let msg = { type: 'message', id: newId(), from: me, to: peer, text };
+    if (encrypted) msg = session.encryptMessage(msg);
+    const json = JSON.stringify(msg);
+    bytes += new TextEncoder().encode(json).length;
+    const acked = waitForAck(msg.id, 5000);
+    socket.send(json);
+    if (await acked) times.push(performance.now() - t0);
+    else lost++;
+    $('progress').textContent = `${encrypted ? 'encrypted' : 'plain'}: ${i}/${n}`;
+    await new Promise((r) => setTimeout(r, 100)); // one at a time, like a person typing fast
+  }
+  addRow(`${encrypted ? 'encrypted' : 'plain'}, ${size} chars`, times, lost, bytes / n);
+  setButtons(true);
+}
+
+function addRow(label, times, lost, bytesPerMsg) {
+  const sorted = [...times].sort((a, b) => a - b);
+  const avg = sorted.reduce((s, t) => s + t, 0) / (sorted.length || 1);
+  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+  const cells = [label, times.length, avg.toFixed(1), median.toFixed(1),
+    (sorted[0] ?? 0).toFixed(1), (sorted.at(-1) ?? 0).toFixed(1), lost, Math.round(bytesPerMsg)];
+  const tr = document.createElement('tr');
+  for (const c of cells) { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }
+  $('results').tBodies[0].appendChild(tr);
+  $('results').hidden = false;
+  summary.push('| ' + cells.join(' | ') + ' |');
+}
+
+// Group cost: how long the SENDER needs to lock one message for groups of different sizes.
+// Done locally with fake members, because it only depends on this phone's speed.
+function groupCost() {
+  const size = Number($('size').value);
+  const text = 'x'.repeat(size);
+  const tbody = $('groupResults').tBodies[0];
+  tbody.innerHTML = '';
+  summary.push('', '| Group size | copies | encrypt all (ms) | bytes sent |', '|---|---|---|---|');
+  for (const members of [3, 5, 10, 20, 50]) {
+    const names = Array.from({ length: members }, (_, i) => 'member' + i);
+    const sender = new E2ESession('member0', fakeStorage());
+    for (const name of names.slice(1)) sender.handleKeyMessage(new E2ESession(name, fakeStorage()).keyMessage());
+    const runs = 20;
+    // One untimed run first: the browser's first run of any code is slower (warm-up).
+    let copies = encryptForGroup(sender, { id: 'warmup', group: 'g', text }, names).copies;
+    const t0 = performance.now();
+    for (let r = 0; r < runs; r++) copies = encryptForGroup(sender, { id: 'g-' + r, group: 'g', text }, names).copies;
+    const ms = (performance.now() - t0) / runs;
+    const bytes = copies.reduce((s, c) => s + JSON.stringify(c).length, 0);
+    const cells = [members, copies.length, ms.toFixed(2), bytes];
+    const tr = document.createElement('tr');
+    for (const c of cells) { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }
+    tbody.appendChild(tr);
+    summary.push('| ' + cells.join(' | ') + ' |');
+  }
+  $('groupResults').hidden = false;
+}
+function fakeStorage() { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; }
+
+function setButtons(on) { for (const id of ['runPlain', 'runEnc', 'runGroup']) $(id).disabled = !on; }
+
+$('runPlain').onclick = () => run(false);
+$('runEnc').onclick = () => run(true);
+$('runGroup').onclick = groupCost;
+$('copy').onclick = async () => {
+  const header = '| Run | n | avg ms | median | min | max | lost | bytes/msg |\n|---|---|---|---|---|---|---|---|\n';
+  const text = `Device: ${navigator.userAgent}\nMessages are sent one at a time, 100 ms apart; times are round trips (A -> B -> ack back to A).\n\n` + header + summary.join('\n');
+  try { await navigator.clipboard.writeText(text); alert('Copied'); }
+  catch { log(text); alert('Could not copy here: the results are in the box below'); }
+};
+</script>
+</body>
+</html>
