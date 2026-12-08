@@ -22,7 +22,7 @@ Everything we already agreed on stays the same. Encryption only **adds** fields 
 - `message`: no change. The server doesn't need to read `text`, `iv` or `group`. Send them on exactly as they arrived.
 - Each group copy has its own `id` (the message id plus `-member`), so your ack, offline and repeat logic works for groups without changes.
 - ⚠ **Grading needs a server log:** for the encryption check, the TA looks at the server log while a message is sent. Print every message the server receives to the console, e.g. `System.out.println("RECV " + json)`, so the TA can see that `text` is scrambled.
-- Groups: Ali writes this as its own Java class (`GroupStore`: create a group, get members, list groups for a user). We need to agree on where it plugs into your message handler.
+- Groups: `server/src/main/java/lanchat/groups/GroupStore.java`. It plugs in through `server.addType("group_create", …)` and `server.addJoinStep(…)`, so the core code doesn't change; `Main.java` only has the one line `new GroupStore(server);`. It saves each group, sends `groups` to every member when a group is created, and sends each phone its groups whenever it joins. It prints `GROUP …` when a group is created.
 
 **Anas (chat page)**
 - When the socket opens: send `session.keyMessage()` after `join`.
