@@ -21,7 +21,9 @@ export function createSseTransport({ onMessage, onOpen, onStatus, baseUrl = '' }
   let name = '';
   let source = null;
   let retryTimer = null;
-  let pingTimer = null;
+  let pingTimer = null;     // fallback heartbeat (plain setInterval)
+  let pingWorker = null;    // main heartbeat (Web Worker timer)
+  let pingWorkerUrl = null; // blob URL holding the Worker's code
   let retryDelay = 500;
   let stopped = true;
 
@@ -89,17 +91,48 @@ export function createSseTransport({ onMessage, onOpen, onStatus, baseUrl = '' }
     retryDelay = Math.min(retryDelay * 2, 4000); // 0.5s, 1s, 2s, 4s, 4s...
   }
 
-  /** "I'm still here". The server drops a phone that stays silent for about 8 seconds. */
-  function startPings() {
-    stopPings();
-    pingTimer = setInterval(() => {
-      fetch(url('ping'), { method: 'POST' }).catch(() => {});
-    }, PING_EVERY_MS);
+  /** Send one "I'm still here" POST to the server. */
+  function sendPing() {
+    fetch(url('ping'), { method: 'POST' }).catch(() => {});
   }
 
+  /**
+   * "I'm still here". The server drops a phone that stays silent for about 8 seconds.
+   * Chrome slows down setInterval in background tabs (to once a minute), which would get us
+   * dropped. Timers inside a Web Worker are not slowed down like that, so the Worker ticks
+   * every 2 s and tells us. If Workers fail, we fall back to a plain setInterval.
+   */
+  function startPings() {
+    stopPings();
+    try {
+      const code = `setInterval(() => postMessage('tick'), ${PING_EVERY_MS});`;
+      pingWorkerUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      pingWorker = new Worker(pingWorkerUrl);
+      pingWorker.onmessage = sendPing;
+      pingWorker.onerror = startFallbackPings; // e.g. blocked by the browser
+    } catch {
+      startFallbackPings();
+    }
+  }
+
+  /** Plan B: the old plain timer on the page itself. */
+  function startFallbackPings() {
+    stopPings();
+    pingTimer = setInterval(sendPing, PING_EVERY_MS);
+  }
+
+  /** Stop whichever heartbeat is running (Worker or setInterval). */
   function stopPings() {
     clearInterval(pingTimer);
     pingTimer = null;
+    if (pingWorker) {
+      pingWorker.terminate();
+      pingWorker = null;
+    }
+    if (pingWorkerUrl) {
+      URL.revokeObjectURL(pingWorkerUrl);
+      pingWorkerUrl = null;
+    }
   }
 
   function closeSource() {
