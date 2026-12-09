@@ -13,6 +13,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/chat': { target: SERVER, ws: true },
+      '/events': { target: SERVER },
+      '/send': { target: SERVER },
+      '/ping': { target: SERVER },
     },
   },
 });

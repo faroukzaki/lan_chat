@@ -13,10 +13,13 @@
  */
 
 import { createWebSocketTransport } from './websocket.js';
+import { createSseTransport } from './sse.js';
 
 export const TRANSPORTS = {
   websocket: { label: 'WebSocket', create: createWebSocketTransport },
+  sse: { label: 'HTTP + SSE', create: createSseTransport },
 };
+
 
 const SETTING = 'lanchat.protocol';
 
