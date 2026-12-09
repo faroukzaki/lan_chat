@@ -2,6 +2,7 @@ package lanchat.core;
 
 import io.javalin.http.Context;
 import io.javalin.http.sse.SseClient;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Protocol 2: HTTP + SSE.
@@ -53,6 +54,7 @@ public class SseSocket {
     }
 
     private final ChatServer server;
+    private final AtomicInteger active = new AtomicInteger();
 
     public SseSocket(ChatServer server) {
         this.server = server;
@@ -68,8 +70,17 @@ public class SseSocket {
         }
         client.keepAlive(); // don't close when this method ends
         PhoneSse phone = new PhoneSse(client, name);
-        client.onClose(() -> server.leave(name, phone));
+        active.incrementAndGet();
+        client.onClose(() -> {
+            active.decrementAndGet();
+            server.leave(name, phone);
+        });
         server.join(name, phone);
+    }
+
+    /** How many phones are connected over SSE right now. */
+    public int activeCount() {
+        return active.get();
     }
 
     /** POST /send/{name}: the body is the same JSON as over WebSocket. */

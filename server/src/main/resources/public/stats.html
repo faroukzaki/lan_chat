@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAN Chat: server stats</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#252a34; --text:#e8eaf0;
+          --muted:#8b93a5; --accent:#d4f23c; --bad:#ff6b6b; --ok:#4ade80; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--text);
+         font:16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header, .grid, .wide { max-width:960px; margin:0 auto; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:20px; }
+  h1 { font-size:20px; margin:0; }
+  .pill { font-size:13px; padding:4px 12px; border-radius:999px; border:1px solid var(--line); }
+  .pill.ok { color:var(--ok); }
+  .pill.bad { color:var(--bad); }
+  .grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .label { color:var(--muted); font-size:13px; margin-bottom:6px; }
+  .value { font-size:32px; font-weight:700; letter-spacing:-0.5px; }
+  .value.accent { color:var(--accent); }
+  .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+  .wide { margin-top:12px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; min-height:30px; }
+  .chip { background:#1f2430; border:1px solid var(--line); border-radius:999px; padding:4px 12px; font-size:14px; }
+  .empty { color:var(--muted); font-size:14px; }
+  svg { width:100%; height:80px; display:block; margin-top:8px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>LAN Chat: server stats</h1>
+    <span id="status" class="pill bad">connecting...</span>
+  </header>
+
+  <section class="grid">
+    <div class="card"><div class="label">Phones online</div>
+      <div class="value accent" id="online">0</div>
+      <div class="sub"><span id="ws">0</span> WebSocket · <span id="sse">0</span> HTTP + SSE</div></div>
+    <div class="card"><div class="label">Messages per second</div>
+      <div class="value" id="mps">0</div>
+      <div class="sub">total <span id="total">0</span></div></div>
+    <div class="card"><div class="label">Data per second</div>
+      <div class="value" id="bps">0 B</div>
+      <div class="sub">total <span id="totalBytes">0 B</span></div></div>
+    <div class="card"><div class="label">Server uptime</div>
+      <div class="value" id="uptime">0s</div></div>
+  </section>
+
+  <section class="wide card">
+    <div class="label">Messages per second, last 60 seconds</div>
+    <svg id="chart" viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Messages per second over time"></svg>
+  </section>
+
+  <section class="wide card">
+    <div class="label">Who is online</div>
+    <div class="chips" id="names"></div>
+  </section>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const history = [];
+
+  function bytes(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function duration(s) {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + sec + 's';
+  }
+  function setStatus(ok) {
+    const el = $('status');
+    el.textContent = ok ? 'live' : 'server not reachable';
+    el.className = 'pill ' + (ok ? 'ok' : 'bad');
+  }
+
+  function drawChart() {
+    const max = Math.max(5, ...history);
+    const step = 300 / 59;
+    const points = history.map((v, i) => (i * step).toFixed(1) + ',' + (58 - (v / max) * 54).toFixed(1));
+    $('chart').innerHTML =
+      '<polyline fill="none" stroke="#d4f23c" stroke-width="1.5" vector-effect="non-scaling-stroke" points="' +
+      points.join(' ') + '"/>';
+  }
+
+  function render(d) {
+    $('online').textContent = d.online;
+    $('ws').textContent = d.websocket;
+    $('sse').textContent = d.sse;
+    $('mps').textContent = d.messagesPerSecond;
+    $('total').textContent = d.totalMessages;
+    $('bps').textContent = bytes(d.bytesPerSecond);
+    $('totalBytes').textContent = bytes(d.totalBytes);
+    $('uptime').textContent = duration(d.uptimeSeconds);
+
+    // names come from users, so we use textContent (never innerHTML)
+    const box = $('names');
+    box.replaceChildren();
+    if (d.names.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'empty';
+      empty.textContent = 'Nobody yet.';
+      box.appendChild(empty);
+    }
+    for (const name of d.names) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = name;
+      box.appendChild(chip);
+    }
+
+    history.push(d.messagesPerSecond);
+    if (history.length > 60) history.shift();
+    drawChart();
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/stats', { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      render(await response.json());
+      setStatus(true);
+    } catch {
+      setStatus(false);
+    }
+  }
+
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>

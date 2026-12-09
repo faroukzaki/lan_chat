@@ -6,6 +6,7 @@ import lanchat.core.ChatServer;
 import lanchat.core.ChatSocket;
 import lanchat.core.SseSocket;
 import lanchat.groups.GroupStore;
+import lanchat.core.Stats;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -22,6 +23,7 @@ public class Main {
         ChatServer server = new ChatServer();
         ChatSocket chat = new ChatSocket(server);
         SseSocket sse = new SseSocket(server);
+        Stats stats = new Stats(server, sse);
         new GroupStore(server); // Ali's groups: plugs in with server.addType / addJoinStep
         server.start();
 
@@ -41,6 +43,7 @@ public class Main {
         config.routes.sse("/events/{name}", sse::onConnect);
         config.routes.post("/send/{name}", sse::onSend);
         config.routes.post("/ping/{name}", sse::onPing);
+        config.routes.get("/stats", ctx -> ctx.contentType("application/json").result(stats.json()));
         }).start(PORT);
 
         printAddresses();
