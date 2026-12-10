@@ -1,0 +1,65 @@
+LAN Chat grading check, 12/10/2026, 6:04:46 PM, server localhost:8080, phones named chkqznvy-*
+
+== All clients connect + simultaneous connections ==
+PASS  3 phones show as connected at the same time on /stats   (online 2 -> 5)
+PASS  every phone gets the "users" list
+
+== Bi-directional exchange, distinct chats ==
+PASS  message around the circle A→B→C→A, each arrives within 1 s
+PASS  back-and-forth A↔B works both ways   (3 messages in 329 ms)
+PASS  C never receives the A↔B conversation
+
+== Correct message encapsulation ==
+PASS  special characters (Arabic, quotes, braces, |, \, typed \n \t, new lines) arrive exactly
+PASS  20 messages sent quickly arrive separately and in order (none merged or split)   (20 received)
+
+== Two phones send at the exact same moment ==
+PASS  both messages arrive complete
+
+== No message duplication ==
+PASS  a repeated id is delivered only once
+PASS  the sender gets a server ack for each try (so it stops resending)
+PASS  the sender gets the "delivered" ack from the receiver
+PASS  server resends a message the phone did not ack (after ~3 s)   (2 copies in 4.5 s)
+PASS  once acked, the server stops resending
+
+== Phone goes offline (Wi-Fi off) + instant sync on reconnect ==
+PASS  a silent phone does not delay anyone else (A→C within 1 s)   (108, 112, 111, 110, 111 ms)
+PASS  silent phone leaves the online count within ~10 s   (removed after 7.3 s more)
+PASS  after reconnect all 5 missed messages arrive by themselves   (5 received)
+PASS  no gaps and no repeats, in order   (offline 1,offline 2,offline 3,offline 4,offline 5)
+PASS  the sender gets the "delivered" acks after reconnect
+
+== Server handles a closed socket ==
+PASS  closing a tab lowers the online count within 10 s   (5 ms)
+PASS  the others keep chatting normally
+PASS  the server is still running
+
+== Server real-time metrics ==
+PASS  /stats shows at least 2 metrics that react (online, messages per second)   (online 5, 15 msg/s, 1625 B/s)
+
+== Protocol 2: HTTP + SSE ==
+PASS  an SSE phone shows on /stats
+PASS  WebSocket → SSE works
+PASS  SSE → WebSocket works, special characters exact
+PASS  10 quick SSE sends all arrive once   (10 received, order: 2 1 4 5 3 6 7 8 10 9)
+PASS  SSE phone gets missed messages after reconnect, once, in order   (sse offline 1,sse offline 2,sse offline 3)
+
+== Additional feature: group chat ==
+PASS  online members get the new group
+PASS  a member who was offline learns the group when joining
+PASS  offline member gets the group message exactly once
+PASS  online member got it once, with the group field
+
+== Additional feature: end-to-end encryption ==
+PASS  public keys are passed between phones by the server
+PASS  encrypted message arrives and the receiver can read it
+PASS  what passes through the server is scrambled   (look at the server terminal now: the RECV line for id chkqznvy-a-17969187246530076 must show scrambled "text")
+PASS  a phone that joins later gets the saved keys
+
+== Through the chat page address (npm run dev, port 5173) ==
+PASS  WebSocket through port 5173 works
+PASS  SSE through port 5173 works (receive and send)
+PASS  SSE reconnect through 5173 gets the missed message
+
+38/38 checks passed
