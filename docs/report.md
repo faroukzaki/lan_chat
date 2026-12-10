@@ -1,20 +1,20 @@
 # LAN Chat: real-time messaging over local Wi-Fi
 
-**CSEN 503, Winter 2026** · Repo: github.com/faroukzaki/lan_chat · Team: **Farouk** (server), **Anas** (chat page), **Mohamed** (HTTP + SSE, stats), **Ali** (encryption, groups). Each heading says who wrote that section.
+**CSEN 503, Winter 2026** · Repo: github.com/faroukzaki/lan_chat · Team: **Farouk** (server), **Anas** (chat page), **Mohamed** (HTTP + SSE, stats), **Ali** (encryption, groups). Each heading says who wrote it.
 
-## 1. System overview <span class="by">Written by the whole team</span>
+## 1. System overview <span class="by">By the whole team</span>
 
 - **Server:** one laptop runs a Java 17 program (`server/`) built on **Javalin** (web server library) and **Jackson** (JSON). It keeps track of who is online and delivers every message.
 - **Client:** a React web page (`client/`) that each phone opens in its browser. No app to install.
 - **Code:** `server/` (core, groups), `client/src/` (net, chat, crypto, ui), `loadtest/`, `tests/`.
 
-## 2. Network, link and transport layers <span class="by">Written by Farouk</span>
+## 2. Network, link and transport layers <span class="by">By Farouk</span>
 
 - **Network/link:** all phones and the laptop join the same Wi-Fi or phone hotspot and get private IPv4 addresses (e.g. laptop `192.168.100.5`). The server listens on `0.0.0.0:8080` and prints its LAN address at start-up, so phones only type that address. We check that the hotspot doesn't block devices from reaching each other (client isolation).
 - **Transport:** both protocols run on **TCP**, so bytes arrive complete and in order within one connection. Javalin (Jetty) handles many TCP connections at once; our `ChatServer` methods are `synchronized`, so two phones sending at the same moment can't corrupt its lists.
 - **Is the phone still there?** WebSocket phones get a ping every 2 s and the browser answers automatically; SSE phones send `POST /ping` every 2 s. A closed tab is removed immediately; a phone that goes silent (Wi-Fi off) is removed after 8 s. Removing one phone never affects the others.
 
-## 3. Message format (both protocols) <span class="by">Written by the whole team</span>
+## 3. Message format (both protocols) <span class="by">By the whole team</span>
 
 - Every message is **one JSON object**. JSON escapes quotes, `\`, new lines and Arabic text, and each WebSocket frame or SSE event carries exactly one message, so messages are never merged or split.
 
@@ -28,7 +28,7 @@
 
 Example: `{"type":"message","id":"zaki-1796646240000","from":"zaki","to":"anas","text":"hi"}`
 
-## 4. Protocol A: WebSocket <span class="by">Written by Farouk (server) and Anas (page)</span>
+## 4. Protocol A: WebSocket <span class="by">By Farouk (server) and Anas (page)</span>
 
 - **One TCP connection that stays open both ways** at `ws://<laptop>/chat`. The phone sends `join` first; the server replies with saved keys, the `users` list, the phone's groups, then any **waiting messages**.
 - **Delivery rules (no loss, no duplicates):**
@@ -39,13 +39,13 @@ Example: `{"type":"message","id":"zaki-1796646240000","from":"zaki","to":"anas",
 - **Offline:** messages wait in the mailbox until the receiver's next `join`. Real example from our log: batman turned Wi-Fi off → `batman stopped answering` → 4 messages from 007 kept → batman back → 4 acks, each delivered once, in order, no refresh.
 - If the same name joins on another device, the old connection is closed with code **4001**.
 
-## 5. Protocol B: HTTP + SSE <span class="by">Written by Mohamed</span>
+## 5. Protocol B: HTTP + SSE <span class="by">By Mohamed</span>
 
 - **Receive:** `GET /events/{name}` opens a long-lived stream (Server-Sent Events); the server pushes each message as a `msg` event. Opening the stream counts as `join`.
 - **Send:** each message is a normal `POST /send/{name}` with the same JSON. **Heartbeat:** `POST /ping/{name}` every 2 s, timed by a Web Worker so background tabs aren't slowed down.
 - Both protocols implement one Java `Connection` interface, so the mailbox, acks, groups and encryption are **shared**, and a WebSocket phone can chat with an SSE phone. The protocol is switched in the page's Settings.
 
-## 6. How the two protocols differ <span class="by">Written by Mohamed and Farouk</span>
+## 6. How the two protocols differ <span class="by">By Mohamed and Farouk</span>
 
 | | WebSocket | HTTP + SSE |
 |---|---|---|
@@ -54,7 +54,7 @@ Example: `{"type":"message","id":"zaki-1796646240000","from":"zaki","to":"anas",
 | Order of quick sends | kept (one connection) | can change: in our test, 10 fast sends arrived 2 1 4 5 3 6 7 8 10 9, because separate requests can overtake each other |
 | Speed (100 users, avg) | 2.1 ms | 3.1 ms (see section 8) |
 
-## 7. Additional features <span class="by">Written by Ali</span>
+## 7. Additional features <span class="by">By Ali</span>
 
 **Feature 1: end-to-end encryption**
 
@@ -69,11 +69,11 @@ Example: `{"type":"message","id":"zaki-1796646240000","from":"zaki","to":"anas",
 - **How (one locked copy per member):** the server (`GroupStore`) only stores who is in each group and sends each phone its groups when it joins. The sender's phone sends one encrypted copy per member with id `<id>-<member>`, so the normal mailbox, acks and duplicate checks work with no extra server code.
 - **Limits:** sending cost grows with group size (N−1 copies); no removing members; groups and waiting messages are kept in memory, so a server restart forgets them; the server doesn't check that the sender is a member.
 
-## 8. Performance evaluation <span class="by">Written by Mohamed (metrics 1, 2) and Ali (metric 3)</span>
+## 8. Performance evaluation <span class="by">By Mohamed (metrics 1, 2), Ali and Farouk (metric 3)</span>
 
 **Metrics 1 and 2: scalability and protocol comparison** (Mohamed, `loadtest/bots.mjs`)
 
-- **Setup:** N fake users in one Node process on the laptop (localhost, so no Wi-Fi distance), each sending 10 messages 200 ms apart to the next user; ≈115-byte JSON, plain text; the receiver acks like the real page. Latency = send → receive, on one shared clock.
+- **Setup:** N fake users in one Node process on the laptop (localhost, no Wi-Fi), each sending 10 messages 200 ms apart to the next; ≈115-byte plain JSON; the receiver acks. Latency = send → receive on one clock.
 
 | Users | Messages | WS avg / p95 (ms) | SSE avg / p95 (ms) | Lost |
 |---|---|---|---|---|
@@ -81,24 +81,23 @@ Example: `{"type":"message","id":"zaki-1796646240000","from":"zaki","to":"anas",
 | 50 | 500 | 1.3 / 2.7 | 1.9 / 3.7 | 0 |
 | 100 | 1000 | 2.1 / 5.0 | 3.1 / 8.5 | 0 |
 
-- **Scalability:** going from 10 to 100 users adds only about 1 ms on average, with no messages lost; the slowest 5% grow faster (p95 1.4 → 5.0 ms) likely because more messages wait their turn in the synchronized server.
-- **Protocols:** SSE is about 1 ms slower at every size, because every message is a new HTTP request with headers, while WebSocket sends a small frame on an open connection.
+- **Scalability:** 10 → 100 users adds only ≈1 ms on average and loses nothing; the slowest 5% grow more (p95 1.4 → 5.0 ms), likely from messages queuing in the synchronized server.
+- **Protocols:** SSE is ≈1 ms slower at every size: each message is a new HTTP request with headers, vs a small frame on WebSocket's open connection.
 
-**Metric 3: encrypted vs plain** (Ali, `demo/measure.html`)
+**Metric 3: encrypted vs plain** (Ali's `demo/measure.html`)
 
-- **Setup:** phone A sends 20 messages of 50 characters, 100 ms apart, to phone B over WebSocket; we time the round trip A → server → B decrypts and acks → A, on A's clock.
+- **Setup:** iPhone (sender) → server laptop → second laptop (receiver: decrypts, acks) → back to the iPhone, all on home Wi-Fi; 20 messages of 50 characters, 100 ms apart, WebSocket; round trip timed on the iPhone (run by Farouk, 10 Dec).
 
-| Run | Avg (ms) | Median (ms) | Lost | Bytes/message |
-|---|---|---|---|---|
-| Laptop (2 tabs), plain | 2.3 | 2.4 | 0 | 139 |
-| Laptop (2 tabs), encrypted | 2.9 | 2.7 | 0 | 201 (+45%) |
-| Phones on hotspot | **TODO** | **TODO** | | |
+| Run | Avg (ms) | Median (ms) | Min / max (ms) | Lost | Bytes/message |
+|---|---|---|---|---|---|
+| iPhone over Wi-Fi, plain | 17.1 | 17.0 | 11 / 35 | 0 of 20 | 139 |
+| iPhone over Wi-Fi, encrypted | 18.4 | 18.0 | 14 / 27 | 0 of 20 | 201 (+45%) |
 
-- Encrypting takes ≈0.04 ms and decrypting ≈0.03 ms, so the extra time comes mostly from the 62 extra bytes (base64, 16-byte tag, 12-byte IV). Group sending: 0.31 ms for 3 members, 1.84 ms for 50.
+- **Result:** over real Wi-Fi, encryption adds only ≈1.3 ms (17.1 → 18.4 ms, about 8%), and nothing was lost (laptop-only baseline, two tabs: 2.3 vs 2.9 ms). The Wi-Fi trip (≈17 ms) is far bigger than the crypto itself (≈0.04 ms to encrypt, 0.03 ms to decrypt), so the extra time comes mostly from the 62 extra bytes (base64, 16-byte tag, 12-byte IV).
 
-## 9. Testing <span class="by">Written by Farouk</span>
+## 9. Testing <span class="by">By Farouk</span>
 
-**Manual tests** with 3 users: a laptop browser, a second browser profile, and an iPhone (Safari) over home Wi-Fi.
+**Manual tests**, 3 users: laptop browser, second browser profile, iPhone (Safari) on home Wi-Fi.
 
 | Test | What we did | Result |
 |---|---|---|
